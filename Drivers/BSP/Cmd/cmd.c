@@ -32,12 +32,12 @@ const pfcmd_Functions cmd_Functions[] = {
 };
 
 /**
- * @brief  ÄÚ²¿º¯Êı£¬¹¹Ôì·µ»ØÊı¾İ°ü²¢·¢ËÍ
+ * @brief  å†…éƒ¨å‡½æ•°ï¼Œæ„é€ è¿”å›æ•°æ®åŒ…å¹¶å‘é€
  *
- * @param  ReSeq: Ö¡ĞòºÅ
- * @param  ReCmd: ·µ»ØÃüÁî
- * @param  ReLen: Êı¾İ³¤¶È(µ¥Î»: uint32_t)
- * @param  ReData: Êı¾İ
+ * @param  ReSeq: å¸§åºå·
+ * @param  ReCmd: è¿”å›å‘½ä»¤
+ * @param  ReLen: æ•°æ®é•¿åº¦(å•ä½: uint32_t)
+ * @param  ReData: æ•°æ®
  */
 static void cmd_SendReData(uint32_t ReSeq, uint32_t ReCmd, uint32_t ReLen, uint32_t *ReData)
 {
@@ -49,10 +49,10 @@ static void cmd_SendReData(uint32_t ReSeq, uint32_t ReCmd, uint32_t ReLen, uint3
     pIAP_ReTmp->cmd         = ReCmd;
     pIAP_ReTmp->len         = ReLen;
 
-    if (ReLen != 0) // Êı¾İÔØºÉ
+    if (ReLen != 0) // æ•°æ®è½½è·
         memcpy(pIAP_ReTmp->data_crc, ReData, U8_LEN(ReLen));
 
-    // crcĞ£ÑéÖµ
+    // crcæ ¡éªŒå€¼
     pIAP_ReTmp->data_crc[ReLen] = HAL_CRC_Calculate(&hcrc, (uint32_t *)pIAP_ReTmp, U32_LEN((sizeof(IAP_Frame_t) + U8_LEN(ReLen))));
 
     if (ReCmd == rtn_cmd01 || ReCmd == rtn_cmd02)
@@ -62,18 +62,18 @@ static void cmd_SendReData(uint32_t ReSeq, uint32_t ReCmd, uint32_t ReLen, uint3
 }
 
 /**
- * @brief  ²âÊÔ
+ * @brief  æµ‹è¯•
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_Test_00(IAP_Frame_t *IAP_Data)
 {
 }
 
 /**
- * @brief  ±¨¸æIPµØÖ·
+ * @brief  æŠ¥å‘ŠIPåœ°å€
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_ReportIp_01(IAP_Frame_t *IAP_Data)
 {
@@ -91,9 +91,9 @@ static void cmd_ReportIp_01(IAP_Frame_t *IAP_Data)
 }
 
 /**
- * @brief  Ç¿ÖÆĞŞ¸ÄIPµØÖ·
+ * @brief  å¼ºåˆ¶ä¿®æ”¹IPåœ°å€
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_ForceModifyIP_02(IAP_Frame_t *IAP_Data)
 {
@@ -119,18 +119,23 @@ static void cmd_ForceModifyIP_02(IAP_Frame_t *IAP_Data)
     net_info.gw[3]       = (uint8_t)(TmpData[2]);
     net_info.port        = TmpData[3];
 
-    config_info.net_cfg = net_info;
+    /* æ–¹æ¡ˆ Bï¼ˆ2026-08-21ï¼‰ï¼š0x02 åªå†™ TCP ä¸šåŠ¡å£ï¼ˆip/mask/gw/portï¼‰ï¼Œ
+     * udp_portï¼ˆCQ UDP ä¸šåŠ¡å£ï¼‰ä¿ç•™ç°å€¼â€”â€”æ•´ç»“æ„èµ‹å€¼ä¼šæŠŠ udp_port æ¸… 0ã€‚ */
+    memcpy(config_info.net_cfg.ip, net_info.ip, sizeof(config_info.net_cfg.ip));
+    memcpy(config_info.net_cfg.mask, net_info.mask, sizeof(config_info.net_cfg.mask));
+    memcpy(config_info.net_cfg.gw, net_info.gw, sizeof(config_info.net_cfg.gw));
+    config_info.net_cfg.port = net_info.port;
 
-    // Ğ´ÈëÅäÖÃĞÅÏ¢
+    // å†™å…¥é…ç½®ä¿¡æ¯
     Edit_Config_Info(&config_info);
 
     cmd_SendReData(IAP_Data->seq, rtn_cmd02, 0, NULL);
 }
 
 /**
- * @brief ±¨¸æ¹Ì¼ş×´Ì¬
+ * @brief æŠ¥å‘Šå›ºä»¶çŠ¶æ€
  *
- * @param IAP_Data IAPÊı¾İ°ü
+ * @param IAP_Data IAPæ•°æ®åŒ…
  */
 static void cmd_ReportFirmwareStatus_03(IAP_Frame_t *IAP_Data)
 {
@@ -139,18 +144,26 @@ static void cmd_ReportFirmwareStatus_03(IAP_Frame_t *IAP_Data)
     memcpy(&config_info, pConfig, sizeof(SysInfo_t));
 
     uint32_t ReData[11] = {0};
-    ReData[0]           = config_info.app_info.size;                                        // ¹Ì¼ş´óĞ¡
-    ReData[1]           = config_info.app_info.crc32;                                       // ¹Ì¼şCRC32
-    memcpy(ReData + 2, config_info.app_info.version, sizeof(config_info.app_info.version)); // ¹Ì¼ş°æ±¾ĞÅÏ¢
+    ReData[0]           = config_info.app_info.size;                                        // å›ºä»¶å¤§å°
+    ReData[1]           = config_info.app_info.crc32;                                       // å›ºä»¶CRC32
+    /* ç‰ˆæœ¬ä¸º ASCII å­—ç¬¦ä¸²ï¼šæŒ‰ä¸Šä½æœº word æ˜¾ç¤ºçº¦å®šï¼ˆå¤§ç«¯å­—èŠ‚åºï¼‰é€ word æ„é€ ï¼Œ
+       ä¸ 0x01 çš„ IP æ„é€ åŒæ„ï¼›ä¸èƒ½ memcpyï¼ˆå¦åˆ™ä¸Šä½æœºæŒ‰ 4 å­—èŠ‚ä¸€ç»„åè½¬æ˜¾ç¤ºï¼‰ */
+    const char *ver = config_info.app_info.version;
+    for (uint32_t i = 0; i < sizeof(config_info.app_info.version) / sizeof(uint32_t); i++) {
+        ReData[2 + i] = (uint32_t)(uint8_t)ver[4 * i] << 24 |
+                        (uint32_t)(uint8_t)ver[4 * i + 1] << 16 |
+                        (uint32_t)(uint8_t)ver[4 * i + 2] << 8 |
+                        (uint32_t)(uint8_t)ver[4 * i + 3];
+    }
     ReData[10] = config_info.update_sta;
 
     cmd_SendReData(IAP_Data->seq, rtn_cmd03, U32_LEN(sizeof(ReData)), ReData);
 }
 
 /**
- * @brief ×¼±¸Éı¼¶
+ * @brief å‡†å¤‡å‡çº§
  *
- * @param IAP_Data IAPÊı¾İ°ü
+ * @param IAP_Data IAPæ•°æ®åŒ…
  */
 static void cmd_PrepareUpgrade_04(IAP_Frame_t *IAP_Data)
 {
@@ -158,11 +171,11 @@ static void cmd_PrepareUpgrade_04(IAP_Frame_t *IAP_Data)
     if (fw_size > FIRMWARE_MAXLEN)
         return;
 
-    // ½âËø Flash ¿ØÖÆ¼Ä´æÆ÷
+    // è§£é” Flash æ§åˆ¶å¯„å­˜å™¨
     HAL_FLASH_Unlock();
     __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-    // ¿ªÊ¼²Á³ı
+    // å¼€å§‹æ“¦é™¤
     uint32_t erase_sta                     = 0;
     FLASH_EraseInitTypeDef eraseInitStruct = {
         .TypeErase    = FLASH_TYPEERASE_SECTORS,
@@ -187,7 +200,7 @@ static void cmd_PrepareUpgrade_04(IAP_Frame_t *IAP_Data)
         Edit_Config_Info(&config_info);
     } while (false);
 
-    HAL_FLASH_Lock(); // Ëø¶¨ Flash ¿ØÖÆ¼Ä´æÆ÷
+    HAL_FLASH_Lock(); // é”å®š Flash æ§åˆ¶å¯„å­˜å™¨
 
     cmd_SendReData(IAP_Data->seq, rtn_cmd04, U32_LEN(sizeof(uint32_t)), &erase_sta);
 }
@@ -197,36 +210,36 @@ uint8_t timeout_cnt         = 0;
 uint8_t bitmap[BITMAP_SIZE] = {0};
 uint16_t frame_cnt          = 0;
 /**
- * @brief  ·¢ËÍÉı¼¶°ü
+ * @brief  å‘é€å‡çº§åŒ…
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_SendUpgradePackage_05(IAP_Frame_t *IAP_Data)
 {
     uint16_t frame_seq       = IAP_Data->seq - 1;
     const SysInfo_t *pConfig = (SysInfo_t *)ADDR_CONFIG_SECTOR;
-    if (pConfig->app_info.size == 0) // config_infoÖĞµÄappĞÅÏ¢´óĞ¡²»ÄÜÎª0
+    if (pConfig->app_info.size == 0) // config_infoä¸­çš„appä¿¡æ¯å¤§å°ä¸èƒ½ä¸º0
         return;
 
     uint32_t max_len = (pConfig->app_info.size / 4 + 255) / 256;
-    if (frame_seq >= max_len) // °üĞòºÅ²»ÄÜ³¬¹ıÕâ¸öappµÄ×î´ó°üĞòºÅ
+    if (frame_seq >= max_len) // åŒ…åºå·ä¸èƒ½è¶…è¿‡è¿™ä¸ªappçš„æœ€å¤§åŒ…åºå·
         return;
 
     if (write_fw(frame_seq * 1024, IAP_Data->data_crc, IAP_Data->len))
-        return; // ÕâÒ»Ö¡Ğ´Èë³ö´í
+        return; // è¿™ä¸€å¸§å†™å…¥å‡ºé”™
 
-    // Ğ´ÈëÍê³É£¬ÔÚbitmapÖĞ±ê¼Ç
+    // å†™å…¥å®Œæˆï¼Œåœ¨bitmapä¸­æ ‡è®°
     BITBAND_SRAM(&bitmap[frame_seq / 8], frame_seq % 8) = 1;
     frame_cnt++;
-    timeout_flag = true; // ¿ªÆô³¬Ê±¼ÆÊ±
+    timeout_flag = true; // å¼€å¯è¶…æ—¶è®¡æ—¶
     timeout_cnt  = 0;
 
     if (frame_cnt <= max_len - 1)
-        return; // ²»ÊÇ×îºóÒ»Ö¡£¬Ôò²»ĞèÒª»Ø¸´ÖØ´«ÄÚÈİ
+        return; // ä¸æ˜¯æœ€åä¸€å¸§ï¼Œåˆ™ä¸éœ€è¦å›å¤é‡ä¼ å†…å®¹
     frame_cnt    = 0;
-    timeout_flag = false; // ½ÓÊÕµ½×îºóÒ»Ö¡£¬¹Ø±Õ³¬Ê±¼ÆÊ±
+    timeout_flag = false; // æ¥æ”¶åˆ°æœ€åä¸€å¸§ï¼Œå…³é—­è¶…æ—¶è®¡æ—¶
 
-    // ±éÀúbitmapÒÔÍ³¼ÆËùÓĞÈ±Ê§µÄÖ¡
+    // éå†bitmapä»¥ç»Ÿè®¡æ‰€æœ‰ç¼ºå¤±çš„å¸§
     uint32_t miss_frame[FIRMWARE_MAX_FRAME_NUM] = {0};
     uint16_t miss_cnt                           = 0;
     for (uint16_t byte_cnt = 0; byte_cnt < max_len / 8; byte_cnt++) {
@@ -242,33 +255,33 @@ static void cmd_SendUpgradePackage_05(IAP_Frame_t *IAP_Data)
         SysInfo_t config_info = {0};
         memcpy(&config_info, pConfig, sizeof(SysInfo_t));
 
-        // ĞŞ¸ÄÉı¼¶×´Ì¬»ú²¢±£´æÕû¸ö¹Ì¼şµÄcrcĞ£ÑéÖµ
+        // ä¿®æ”¹å‡çº§çŠ¶æ€æœºå¹¶ä¿å­˜æ•´ä¸ªå›ºä»¶çš„crcæ ¡éªŒå€¼
         config_info.app_info.crc32 = HAL_CRC_Calculate(&hcrc, (uint32_t *)ADDR_MAIN_APP, (pConfig->app_info.size + 3) / 4);
         config_info.update_sta     = updated;
         Edit_Config_Info(&config_info);
     }
 
-    // ·¢ËÍËùÓĞÈ±Ê§µÄÖ¡ÒªÇóÖØ´«
+    // å‘é€æ‰€æœ‰ç¼ºå¤±çš„å¸§è¦æ±‚é‡ä¼ 
     cmd_SendReData(0, rtn_cmd05, miss_cnt, miss_frame);
 }
 
 /**
- * @brief  ½øÈë»Ö¸´Ä£Ê½
+ * @brief  è¿›å…¥æ¢å¤æ¨¡å¼
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_EnterRecoveryMode_06(IAP_Frame_t *IAP_Data)
 {
-    // ÒÑ¾­ÔÚ»Ö¸´Ä£Ê½£¬²»ĞèÒªÔÙ½øÈë
+    // å·²ç»åœ¨æ¢å¤æ¨¡å¼ï¼Œä¸éœ€è¦å†è¿›å…¥
     // HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, FLAG_FORCE_UPDATE);
 
     cmd_SendReData(IAP_Data->seq, rtn_cmd06, 0, NULL);
 }
 
 /**
- * @brief  ÖØĞÂÆô¶¯
+ * @brief  é‡æ–°å¯åŠ¨
  *
- * @param  IAP_Data: IAPÊı¾İ°ü
+ * @param  IAP_Data: IAPæ•°æ®åŒ…
  */
 static void cmd_Restart_07(IAP_Frame_t *IAP_Data)
 {
@@ -279,10 +292,10 @@ static void cmd_Restart_07(IAP_Frame_t *IAP_Data)
 }
 
 /**
- * @brief Ğ´Èë¹Ì¼şµ½flash(µ¥Ö¡)
+ * @brief å†™å…¥å›ºä»¶åˆ°flash(å•å¸§)
  *
- * @param addr_offset Í¨¹ı°üĞòºÅ¼ÆËãµÄflashµØÖ·Æ«ÒÆ
- * @param word_len Ğ´ÈëÊı¾İµÄ³¤¶È
+ * @param addr_offset é€šè¿‡åŒ…åºå·è®¡ç®—çš„flashåœ°å€åç§»
+ * @param word_len å†™å…¥æ•°æ®çš„é•¿åº¦
  * @return HAL_StatusTypeDef
  */
 static HAL_StatusTypeDef write_fw(uint32_t addr_offset, uint32_t *data, uint16_t word_len)
@@ -292,12 +305,12 @@ static HAL_StatusTypeDef write_fw(uint32_t addr_offset, uint32_t *data, uint16_t
     HAL_FLASH_Unlock();
     __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-    // °´wordĞ´Èë
+    // æŒ‰wordå†™å…¥
     for (uint32_t i = 0; i < word_len; i++) {
         status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, ADDR_MAIN_APP + addr_offset + i * 4, data[i]);
 
         if (status != HAL_OK) {
-            break; // Ğ´Èë³ö´í£¬ÍË³ö
+            break; // å†™å…¥å‡ºé”™ï¼Œé€€å‡º
         }
     }
 

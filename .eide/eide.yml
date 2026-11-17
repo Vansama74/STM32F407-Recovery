@@ -201,7 +201,7 @@ virtualFolder:
                     - path: Middlewares/Third_Party/LwIP/src/netif/ppp/vj.c
                   folders: []
 dependenceList: []
-outDir: build
+outDir: ..\build\Recovery
 miscInfo:
   uid: 510ec07e60a3ebd3f10047946db50aec
 targets:
@@ -238,7 +238,9 @@ targets:
         floatingPointHardware: single
         options:
           version: 5
-          afterBuildTasks: []
+          afterBuildTasks:
+            - name: copy hex to build root
+              command: cmd /c if exist "..\build\Recovery\Debug\Recovery.hex" copy /y "..\build\Recovery\Debug\Recovery.hex" "..\build\Recovery.hex"
           asm-compiler: {}
           beforeBuildTasks: []
           c/cpp-compiler:
@@ -274,11 +276,11 @@ targets:
         baseAddr: ""
         bin: ""
         cpuInfo:
-          cpuName: "null"
-          vendor: "null"
+          cpuName: STM32F407ZG
+          vendor: ST
         otherCmds: ""
         proType: 1
-        speed: 8000
+        speed: 32000
       OpenOCD:
         baseAddr: "0x08000000"
         bin: ""
@@ -292,7 +294,7 @@ targets:
         protocol: swd
         speed: 10000
         target: STM32F407ZG
-    uploader: probe-rs
+    uploader: JLink
   Release:
     cppPreprocessAttrs:
       defineList:
@@ -326,7 +328,9 @@ targets:
         floatingPointHardware: single
         options:
           version: 5
-          afterBuildTasks: []
+          afterBuildTasks:
+            - name: copy hex to build root
+              command: cmd /c if exist "..\build\Recovery\Release\Recovery.hex" copy /y "..\build\Recovery\Release\Recovery.hex" "..\build\Recovery.hex"
           asm-compiler: {}
           beforeBuildTasks: []
           c/cpp-compiler:
