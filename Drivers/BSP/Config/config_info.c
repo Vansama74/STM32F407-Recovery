@@ -108,10 +108,9 @@ HAL_StatusTypeDef EraseConfigInfo(void)
     EraseInitStruct.VoltageRange = FLASH_VOLTAGE_RANGE_3; // 电压范围2.7V~3.6V
     EraseInitStruct.Sector       = FLASH_SECTOR_1;        // 获取扇区号
     EraseInitStruct.NbSectors    = 1;
-    HAL_FLASHEx_Erase(&EraseInitStruct, &SectorError);
-
-    if (EraseInitStruct.Sector != FLASH_SECTOR_11) // 防止地址越界
-        status = HAL_FLASHEx_Erase(&EraseInitStruct, &SectorError);
+    /* 单次擦除：Sector 固定为 FLASH_SECTOR_1，原「if (Sector != FLASH_SECTOR_11)」
+     * 第二次擦除是死代码——条件恒真，扇区被重复擦两遍且第一次结果被丢弃。 */
+    status = HAL_FLASHEx_Erase(&EraseInitStruct, &SectorError);
 
     HAL_FLASH_Lock();
     return status;

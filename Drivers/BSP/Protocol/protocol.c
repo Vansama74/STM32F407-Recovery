@@ -27,7 +27,11 @@ void handle_protocol(void)
 
         if (status == iap_frame_rdy) {
             BSP_RB_GetByte_Bulk(&ringbuf, ptcl_buff, frame_len);
-            cmd_Functions[cmd_num]((IAP_Frame_t *)ptcl_buff);
+            /* cmd table bounds guard: cmd_num can reach 255 but the table has
+             * only IAP_CMD_COUNT entries; out-of-range frames are silently dropped
+             * (IAP has no NACK convention), same guard as main firmware app_iap.c. */
+            if (cmd_num < IAP_CMD_COUNT)
+                cmd_Functions[cmd_num]((IAP_Frame_t *)ptcl_buff);
 
         } else if (status == iap_frame_wait) { // 数据包不完整
             break;

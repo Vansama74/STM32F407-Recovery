@@ -1,6 +1,7 @@
 #include "udp_conn.h"
 
 #include "lwip/err.h"
+#include "protocol.h"
 #include "lwip/pbuf.h"
 #include "RingBuff.h"
 #include <string.h>
@@ -21,22 +22,42 @@ uint16_t remote_port = UDP_DEFAULT_PORT;
  */
 static void udp_receive_callback(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, uint16_t port)
 {
-    // 检查数据是否有效
+    // Check validity
     if (p != NULL) {
-        // 获取数据指针和长度
-        uint8_t *recv_data = (uint8_t *)p->payload;
-        uint16_t recv_len  = p->len;
+        // Whole-datagram copy: PBUF_POOL defaults to ~590B, but the max IAP frame is
+        // 1044B, so big frames arrive as a pbuf chain. Copying only p->len (first
+        // segment) truncates them -> CRC check fails -> frame silently dropped,
+        // upgrade packages (256-word frames) never received. Must use p->tot_len
+        // with pbuf_copy_partial.
+        uint16_t recv_len = p->tot_len;
+        static uint8_t rx_buf[FRAME_MAX_LEN * 4];
 
-        udp_connect(pcb, addr, port);
-        remote_port = port;
-        udp_rx_flag = true;
+        /* Only IAP frames update the reply target: 10011 is shared with the LDI
+         * discovery ecosystem (site host keeps polling 0xFF frames while the device
+         * sits in Recovery). A non-IAP packet arriving between frame receipt and the
+         * reply would hijack remote_port and steal the answer. */
+        {
+            uint8_t first = 0;
+            if (pbuf_copy_partial(p, &first, 1, 0) == 1 && first == 0x5A) {
+                udp_connect(pcb, addr, port);
+                remote_port = port;
+            }
+        }
 
-        BSP_RB_PutByte_Bulk(&ringbuf, recv_data, recv_len);
+        // Oversized (non-IAP) or over-capacity datagrams are dropped whole:
+        // a half frame in the ring buffer would desync the parser until resync.
+        if (recv_len > 0 && recv_len <= sizeof(rx_buf) &&
+            BSP_RB_GetFreeSpace(&ringbuf) >= recv_len) {
+            pbuf_copy_partial(p, rx_buf, recv_len, 0);
+            BSP_RB_PutByte_Bulk(&ringbuf, rx_buf, recv_len);
+            udp_rx_flag = true;
+        }
 
-        // 释放pbuf缓冲区，否则会导致内存泄漏
+        // Free pbuf, otherwise memory leaks
         pbuf_free(p);
     }
 }
+
 
 /**
  * @brief 初始化UDP连接
