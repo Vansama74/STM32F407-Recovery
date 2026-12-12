@@ -32,6 +32,7 @@
 #include "config_info.h"
 #include "udp_conn.h"
 #include "protocol.h"
+#include "cmd.h"
 #include "SEGGER_RTT.h"
 /* USER CODE END Includes */
 
@@ -131,6 +132,7 @@ int main(void)
         MX_LWIP_Process();
 
         handle_protocol();
+        cmd_session_poll();
         /* USER CODE END WHILE */
 
         /* USER CODE BEGIN 3 */

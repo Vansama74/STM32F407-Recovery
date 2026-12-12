@@ -32,7 +32,24 @@ const pfcmd_Functions cmd_Functions[] = {
     cmd_Restart_07,
 };
 
-/** IAP 0x02 非法网络配置被拒次数（J-Link 可读；不回错误帧以兼容旧 IAP 工具） */
+/* IAP 升级会话状态：0x04 擦除成功进入 ACTIVE，整包 CRC 校验通过转 DONE，
+ * 超时或 CRC 不符回 IDLE。收尾由会话状态控制，不再看 update_sta 是否 updating。 */
+typedef enum {
+    iap_sess_idle = 0,
+    iap_sess_active,
+    iap_sess_done,
+} iap_session_t;
+
+static iap_session_t s_session       = iap_sess_idle;
+static uint32_t s_expect_crc         = 0; /* 0x04 下发的整包 CRC32 */
+static uint32_t s_last_activity_tick = 0; /* 0x04 应答或最后一个有效 0x05 的时刻 */
+/* 已报批次的最后一个缺帧序号；UINT32_MAX = 没有未完的截断批次 */
+static uint32_t s_batch_last = UINT32_MAX;
+
+static uint8_t bitmap[BITMAP_SIZE] = {0};
+static uint16_t frame_cnt          = 0;
+
+/** IAP 0x02 非法网络配置被拒次数（J-Link 可读） */
 volatile uint32_t g_recovery_cfg_reject;
 
 /** 网络配置合法性：IP 非 0、端口 1~65535、掩码连续且非 0、网关非 0。
@@ -65,6 +82,10 @@ static bool recovery_net_cfg_valid(const NetConfig_t *n)
  */
 static void cmd_SendReData(uint32_t ReSeq, uint32_t ReCmd, uint32_t ReLen, uint32_t *ReData)
 {
+    /* 载荷上限 FRAME_MAX_LEN-5 个 word（4 word 帧头 + 1 word 帧尾 CRC） */
+    if (ReLen > FRAME_MAX_LEN - 5U)
+        ReLen = FRAME_MAX_LEN - 5U;
+
     uint32_t ReBuff[FRAME_MAX_LEN] = {0};
 
     IAP_Frame_t *pIAP_ReTmp = (IAP_Frame_t *)&(ReBuff);
@@ -85,21 +106,30 @@ static void cmd_SendReData(uint32_t ReSeq, uint32_t ReCmd, uint32_t ReLen, uint3
         udp_send_data(udp_pcb, unicast, (uint8_t *)pIAP_ReTmp, sizeof(IAP_Frame_t) + U8_LEN(ReLen) + sizeof(uint32_t));
 }
 
-/* Finish check: scan the bitmap for missing frames; when complete, compute the
- * whole-image CRC and set update_sta=updated (only from the updating state, so a
- * repeat finish does not re-erase Sector1). report_missing=true: always report
- * (the initial burst uses the report as the retransmit request); false: report
- * only when complete, so retransmit rounds that send just the missing frames
- * (frame_cnt can never reach max_len again) still get their completion report.
- * updated state re-reports the empty list (resend-all fallback), so a lost reply
- * still converges. */
+/* Finish check: scan the bitmap for missing frames. When complete, verify the
+ * whole-image CRC against the expected value from 0x04 (ACTIVE session only):
+ * match -> write crc32/updated, state DONE, empty reply; mismatch -> failed,
+ * clear bitmap, state IDLE, reply 0xFFFFFFFF.
+ * Missing frames are reported in batches of at most 256 (one reply payload).
+ * If the batch is truncated, s_batch_last records its last reported frame and
+ * retransmit rounds stay silent until every frame up to that marker is present;
+ * the next batch is then reported from the report_missing=false path. A batch
+ * that fits entirely sets s_batch_last=UINT32_MAX (no pending truncation).
+ * report_missing=true always reports the first batch (the initial burst uses it
+ * as the retransmit request). The DONE re-report (lost final reply) is handled
+ * in cmd_SendUpgradePackage_05. */
 static void upgrade_finish_check(bool report_missing)
 {
     const SysInfo_t *pConfig = (SysInfo_t *)ADDR_CONFIG_SECTOR;
     uint32_t max_len = (pConfig->app_info.size / 4 + 255) / 256;
+    const uint16_t report_max = FRAME_MAX_LEN - 5U; /* 256: 单帧应答载荷上限 */
 
-    uint32_t miss_frame[FIRMWARE_MAX_FRAME_NUM] = {0};
-    uint16_t miss_cnt                           = 0;
+    /* 缺帧列表 static：该函数会在 UDP 接收回调里执行，2.5KB 数组不能放栈。
+     * 列表只存前 256 个，miss_cnt 仍计全部缺帧（最多 640，uint16_t 不溢出），
+     * 用于判断本批是否被截断。 */
+    static uint32_t miss_frame[FRAME_MAX_LEN - 5];
+    uint16_t miss_cnt   = 0;
+    uint32_t first_miss = 0;
     /* max_len may not be a multiple of 8: round the byte scan up so the tail
      * frames are covered, and stop at max_len inside the last byte (bits beyond
      * max_len do not belong to this package). */
@@ -108,23 +138,52 @@ static void upgrade_finish_check(bool report_missing)
             if (byte_cnt * 8 + bit_cnt >= max_len)
                 break;
             if (!BITBAND_SRAM(&bitmap[byte_cnt], bit_cnt)) {
-                miss_frame[miss_cnt] = byte_cnt * 8 + bit_cnt;
+                if (miss_cnt == 0)
+                    first_miss = byte_cnt * 8 + bit_cnt;
+                if (miss_cnt < report_max)
+                    miss_frame[miss_cnt] = byte_cnt * 8 + bit_cnt;
                 miss_cnt++;
             }
         }
     }
 
-    if (miss_cnt == 0 && pConfig->update_sta == updating) {
-        SysInfo_t config_info = {0};
-        memcpy(&config_info, pConfig, sizeof(SysInfo_t));
+    if (miss_cnt == 0) {
+        if (s_session == iap_sess_active) {
+            SysInfo_t config_info = {0};
+            memcpy(&config_info, pConfig, sizeof(SysInfo_t));
 
-        config_info.app_info.crc32 = HAL_CRC_Calculate(&hcrc, (uint32_t *)ADDR_MAIN_APP, (pConfig->app_info.size + 3) / 4);
-        config_info.update_sta     = updated;
-        Edit_Config_Info(&config_info);
+            uint32_t crc = HAL_CRC_Calculate(&hcrc, (uint32_t *)ADDR_MAIN_APP, (pConfig->app_info.size + 3) / 4);
+            if (crc == s_expect_crc) {
+                config_info.app_info.crc32 = crc;
+                config_info.update_sta     = updated;
+                Edit_Config_Info(&config_info);
+                s_session = iap_sess_done;
+                cmd_SendReData(0, rtn_cmd05, 0, NULL);
+            } else {
+                config_info.update_sta = failed;
+                Edit_Config_Info(&config_info);
+                memset(bitmap, 0, sizeof(bitmap));
+                frame_cnt     = 0;
+                s_batch_last  = UINT32_MAX;
+                s_session     = iap_sess_idle;
+
+                uint32_t crc_err = 0xFFFFFFFFU; /* CRC 不一致标记 */
+                cmd_SendReData(0, rtn_cmd05, 1, &crc_err);
+            }
+        }
+        return;
     }
 
-    if (report_missing || miss_cnt == 0)
-        cmd_SendReData(0, rtn_cmd05, miss_cnt, miss_frame);
+    /* 补传轮：上一批（截断批次）全部补齐前保持静默，补齐后报下一批 */
+    bool report = report_missing;
+    if (!report && s_batch_last != UINT32_MAX && first_miss > s_batch_last)
+        report = true;
+    if (!report)
+        return;
+
+    uint16_t report_cnt = (miss_cnt > report_max) ? report_max : miss_cnt;
+    s_batch_last        = (miss_cnt > report_max) ? miss_frame[report_cnt - 1] : UINT32_MAX;
+    cmd_SendReData(0, rtn_cmd05, report_cnt, miss_frame);
 }
 
 /**
@@ -168,10 +227,11 @@ static void cmd_ForceModifyIP_02(IAP_Frame_t *IAP_Data)
     memcpy(&config_info, pConfig, sizeof(SysInfo_t));
 
     /* len<4 frame carries no payload: data_crc reads stale buffer residue.
-     * Rejected like an invalid config (silent empty reply keeps old-tool compat). */
+     * Rejected with error code 1 (payload too short). */
     if (IAP_Data->len < 4) {
         g_recovery_cfg_reject++;
-        cmd_SendReData(IAP_Data->seq, rtn_cmd02, 0, NULL);
+        uint32_t err = 1; /* 载荷不足 */
+        cmd_SendReData(IAP_Data->seq, rtn_cmd02, 1, &err);
         return;
     }
 
@@ -194,10 +254,11 @@ static void cmd_ForceModifyIP_02(IAP_Frame_t *IAP_Data)
     net_info.port        = TmpData[3];
 
     /* 统一防线：非法 IP/端口/掩码/网关不落盘（旧工具错位帧、空字段）。
-     * 不改变 0x02 应答格式（旧 IAP 工具兼容），拒绝次数留 J-Link 诊断。 */
+     * 拒绝时回 len=1，data[0]=2 表示网络配置非法；拒绝次数留 J-Link 诊断。 */
     if (!recovery_net_cfg_valid(&net_info)) {
         g_recovery_cfg_reject++;
-        cmd_SendReData(IAP_Data->seq, rtn_cmd02, 0, NULL);
+        uint32_t err = 2; /* 网络配置非法 */
+        cmd_SendReData(IAP_Data->seq, rtn_cmd02, 1, &err);
         return;
     }
 
@@ -249,15 +310,16 @@ static void cmd_ReportFirmwareStatus_03(IAP_Frame_t *IAP_Data)
  */
 static void cmd_PrepareUpgrade_04(IAP_Frame_t *IAP_Data)
 {
-    /* len<1 frame carries no payload: data_crc[0] would read stale buffer
-     * residue, possibly triggering a bogus erase. Rejected silently (same as
-     * the oversize case below). */
-    if (IAP_Data->len < 1)
+    /* 载荷 2 word：data[0]=fw_size（单位 word），data[1]=整包 CRC32
+     * （与 HAL_CRC_Calculate 对 fw_size 个 word 的计算口径一致）。
+     * len<2、fw_size==0 或超上限：静默拒绝，不擦写、不改会话状态。 */
+    if (IAP_Data->len < 2)
         return;
 
-    uint32_t fw_size = IAP_Data->data_crc[0];
+    uint32_t fw_size    = IAP_Data->data_crc[0];
+    uint32_t expect_crc = IAP_Data->data_crc[1];
     /* fw_size 单位为 word；超上限即拒绝（不回复、不擦写），保证擦除只落在 Sector 6~10 */
-    if (fw_size > FIRMWARE_MAXLEN)
+    if (fw_size == 0 || fw_size > FIRMWARE_MAXLEN)
         return;
 
     // 解锁 Flash 控制寄存器
@@ -291,13 +353,22 @@ static void cmd_PrepareUpgrade_04(IAP_Frame_t *IAP_Data)
 
     HAL_FLASH_Lock(); // 锁定 Flash 控制寄存器
 
+    if (erase_sta == 0U) {
+        /* 擦除成功：开启新会话，清掉上一轮残留位图，保存期望 CRC 与起点时刻 */
+        memset(bitmap, 0, sizeof(bitmap));
+        frame_cnt            = 0;
+        s_expect_crc         = expect_crc;
+        s_last_activity_tick = HAL_GetTick();
+        s_batch_last         = UINT32_MAX;
+        s_session            = iap_sess_active;
+    } else {
+        /* 擦除失败：会话回到 IDLE，后续 0x05 丢弃 */
+        s_session = iap_sess_idle;
+    }
+
     cmd_SendReData(IAP_Data->seq, rtn_cmd04, U32_LEN(sizeof(uint32_t)), &erase_sta);
 }
 
-bool timeout_flag           = false;
-uint8_t timeout_cnt         = 0;
-uint8_t bitmap[BITMAP_SIZE] = {0};
-uint16_t frame_cnt          = 0;
 /**
  * @brief  发送升级包
  *
@@ -305,6 +376,16 @@ uint16_t frame_cnt          = 0;
  */
 static void cmd_SendUpgradePackage_05(IAP_Frame_t *IAP_Data)
 {
+    /* DONE: 不写 Flash，只重发完成报告；最后一个应答丢失后上位机重发可收敛 */
+    if (s_session == iap_sess_done) {
+        cmd_SendReData(0, rtn_cmd05, 0, NULL);
+        return;
+    }
+
+    /* IDLE: 没有 0x04 开启的会话，直接丢弃，不写 Flash、不应答 */
+    if (s_session != iap_sess_active)
+        return;
+
     uint16_t frame_seq       = IAP_Data->seq - 1;
     const SysInfo_t *pConfig = (SysInfo_t *)ADDR_CONFIG_SECTOR;
     if (pConfig->app_info.size == 0) // config_info中的app信息大小不能为0
@@ -320,12 +401,10 @@ static void cmd_SendUpgradePackage_05(IAP_Frame_t *IAP_Data)
     // 写入完成，在bitmap中标记
     BITBAND_SRAM(&bitmap[frame_seq / 8], frame_seq % 8) = 1;
     frame_cnt++;
-    timeout_flag = true; // 开启超时计时
-    timeout_cnt  = 0;
+    s_last_activity_tick = HAL_GetTick(); // 刷新会话空闲计时
 
-    if (frame_cnt >= max_len) { // first pass complete: stop the timeout and finish
-        frame_cnt    = 0;
-        timeout_flag = false;
+    if (frame_cnt >= max_len) { // first pass complete: report missing frames
+        frame_cnt = 0;
         upgrade_finish_check(true);
     } else {
         /* Retransmit-round finish: after the first report frame_cnt was reset,
@@ -388,4 +467,30 @@ static HAL_StatusTypeDef write_fw(uint32_t addr_offset, uint32_t *data, uint16_t
 
     HAL_FLASH_Lock();
     return status;
+}
+
+/**
+ * @brief 升级会话超时轮询（main 主循环调用）
+ *
+ * 从 0x04 应答或最后一个有效 0x05 起算，会话空闲超过 IAP_SESSION_TIMEOUT_MS
+ * 即判失败：写 update_sta=failed、清空位图、回 IDLE。Flash 擦写放在主循环，
+ * 不在 TIM2 中断里做。
+ */
+void cmd_session_poll(void)
+{
+    if (s_session != iap_sess_active)
+        return;
+    if ((HAL_GetTick() - s_last_activity_tick) < IAP_SESSION_TIMEOUT_MS)
+        return;
+
+    const SysInfo_t *pConfig = (SysInfo_t *)ADDR_CONFIG_SECTOR;
+    SysInfo_t config_info    = {0};
+    memcpy(&config_info, pConfig, sizeof(SysInfo_t));
+    config_info.update_sta = failed;
+    Edit_Config_Info(&config_info);
+
+    memset(bitmap, 0, sizeof(bitmap));
+    frame_cnt    = 0;
+    s_batch_last = UINT32_MAX;
+    s_session    = iap_sess_idle;
 }
