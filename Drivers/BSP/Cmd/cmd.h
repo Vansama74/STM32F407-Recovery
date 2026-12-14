@@ -29,14 +29,13 @@ typedef enum {
     rtn_cmd07 = (uint32_t)0x0000b407U,
 } rtn_cmd_t;
 
-/* 升级会话空闲上限（ms）：从 0x04 应答或最后一个有效 0x05 起算，
- * 超过即由 cmd_session_poll() 判失败（主循环执行，不在 ISR 里擦写 Flash）。 */
-#define IAP_SESSION_TIMEOUT_MS (10000U)
+extern bool timeout_flag;
+extern uint8_t timeout_cnt;
+extern uint8_t bitmap[BITMAP_SIZE];
+extern uint16_t frame_cnt;
 
 typedef void (*pfcmd_Functions)(IAP_Frame_t *);
 #define IAP_CMD_COUNT (8U) /* 命令表条目数（cmd 0x00~0x07），与 cmd.c 中 cmd_Functions[] 定义保持同步 */
 extern const pfcmd_Functions cmd_Functions[IAP_CMD_COUNT];
-
-void cmd_session_poll(void);
 
 #endif // !DRIVERS_BSP_CMD_H

@@ -9,13 +9,8 @@
 
 // 声明一个UDP控制块指针
 struct udp_pcb *udp_pcb;
-bool udp_rx_flag = false;
-
-/* 当前应答目标：仅由 IAP 帧（首字节 0x5A）更新。单播应答发往这里；
- * 广播应答沿用此端口。首次记录前 valid=false，单播直接丢弃。 */
-static ip_addr_t reply_addr;
-static uint16_t reply_port = UDP_DEFAULT_PORT;
-static bool reply_valid    = false;
+bool udp_rx_flag     = false;
+uint16_t remote_port = UDP_DEFAULT_PORT;
 
 /**
  * @brief UDP接收回调函数
@@ -27,36 +22,35 @@ static bool reply_valid    = false;
  */
 static void udp_receive_callback(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, uint16_t port)
 {
+    // Check validity
     if (p != NULL) {
+        // Whole-datagram copy: PBUF_POOL defaults to ~590B, but the max IAP frame is
+        // 1044B, so big frames arrive as a pbuf chain. Copying only p->len (first
+        // segment) truncates them -> CRC check fails -> frame silently dropped,
+        // upgrade packages (256-word frames) never received. Must use p->tot_len
+        // with pbuf_copy_partial.
         uint16_t recv_len = p->tot_len;
         static uint8_t rx_buf[FRAME_MAX_LEN * 4];
-        uint8_t first = 0;
 
-        /* 10011 端口与 LDI 发现报文共用：只受理 IAP 帧（首字节 0x5A），
-         * 其余数据报直接丢弃，不入环形缓冲。 */
-        if (pbuf_copy_partial(p, &first, 1, 0) != 1 || first != 0x5A) {
-            pbuf_free(p);
-            return;
+        /* Only IAP frames update the reply target: 10011 is shared with the LDI
+         * discovery ecosystem (site host keeps polling 0xFF frames while the device
+         * sits in Recovery). A non-IAP packet arriving between frame receipt and the
+         * reply would hijack remote_port and steal the answer. */
+        {
+            uint8_t first = 0;
+            if (pbuf_copy_partial(p, &first, 1, 0) == 1 && first == 0x5A) {
+                udp_connect(pcb, addr, port);
+                remote_port = port;
+            }
         }
 
-        /* 记录本帧源端为当前应答目标：每一帧的应答都发回它自己的源地址/端口，
-         * 不会被后到的其它报文（LDI 发现、站点轮询）劫持。 */
-        ip_addr_copy(reply_addr, *addr);
-        reply_port  = port;
-        reply_valid = true;
-
-        /* Whole-datagram copy: PBUF_POOL defaults to ~590B, but the max IAP frame is
-         * 1044B, so big frames arrive as a pbuf chain. Copying only p->len (first
-         * segment) truncates them -> CRC check fails -> frame silently dropped.
-         * Must use p->tot_len with pbuf_copy_partial. */
+        // Oversized (non-IAP) or over-capacity datagrams are dropped whole:
+        // a half frame in the ring buffer would desync the parser until resync.
         if (recv_len > 0 && recv_len <= sizeof(rx_buf) &&
             BSP_RB_GetFreeSpace(&ringbuf) >= recv_len) {
             pbuf_copy_partial(p, rx_buf, recv_len, 0);
             BSP_RB_PutByte_Bulk(&ringbuf, rx_buf, recv_len);
             udp_rx_flag = true;
-            /* 在回调内立即解析：应答目标只在本次回调期间对应这一帧的源端。
-             * 主循环里的 handle_protocol() 保留，作为兜底。 */
-            handle_protocol();
         }
 
         // Free pbuf, otherwise memory leaks
@@ -112,12 +106,11 @@ void udp_send_data(struct udp_pcb *pcb, udp_sendmode_t mode, uint8_t *data, uint
     memcpy(p->payload, data, len);
 
     // 发送数据
-    if (mode == unicast) { // 单播发送：发往当前应答目标；从未记录过则丢弃
-        if (reply_valid)
-            udp_sendto(pcb, p, &reply_addr, reply_port);
+    if (mode == unicast) { // 单播发送
+        udp_send(pcb, p);
 
-    } else if (mode == boardcast) { // 广播发送：端口沿用当前应答目标端口
-        udp_sendto(pcb, p, IP_ADDR_BROADCAST, reply_port);
+    } else if (mode == boardcast) { // 广播发送
+        udp_sendto(pcb, p, IP_ADDR_BROADCAST, remote_port);
     }
 
     // 释放发送用的pbuf
