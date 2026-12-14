@@ -7,26 +7,15 @@
 SysInfo_t *pConfig = (SysInfo_t *)ADDR_CONFIG_SECTOR;
 
 /**
- * @brief 判断配置区是否为全空(0xFF)
+ * @brief 判断配置区是否为空（与 Bootloader 判空口径一致）
  *
- * 判空只看 magic 与 config_crc 两个哨兵，不再把 app_info.crc32 == 0xFFFFFFFF 当作空：
- * Bootloader 条件 C 出厂记录恰好把 app_info.crc32 写为 0xFFFFFFFF（无固件记录哨兵），
- * 旧判空会把有效出厂记录误判为空 → 每次上电反复擦写重写配置。
- * 与 Bootloader 工程判空逻辑对齐。
- *
- * 分工说明（半写态自愈由 Bootloader 承担）：Recovery 判空保持两哨兵不动。
- * 擦写中途掉电的半写态（magic 已写但 config_crc 未写完/损坏）由 Bootloader 在
- * 条件 D 中重建自愈（启动顺序 Bootloader 先行）；本工程 Init_Config_Info 写
- * update_sta=failed，若 Recovery 对半写态重建会造成 Bootloader 条件 D 永远判
- * failed → 死循环进 Recovery，故 Recovery 不重建半写态。
+ * 合法记录的 magic 恒为 CONFIG_MAGIC，magic 不匹配即视为空。
+ * 半写态（magic 已写但 config_crc 未写完/损坏）由 Bootloader 条件 D 重建自愈，
+ * Recovery 不在此重建，避免把 Bootloader 已判 failed 的记录反复改写。
  */
 bool Is_Config_Empty(volatile const SysInfo_t *info)
 {
-    // 检查魔数和config_crc是否均为0xFF（整扇区未写过）
-    if (info->magic == 0xFFFFFFFF && info->config_crc == 0xFFFFFFFF) {
-        return true;
-    }
-    return false;
+    return info->magic != CONFIG_MAGIC;
 }
 
 bool Is_Config_Integrity(volatile const SysInfo_t *info)

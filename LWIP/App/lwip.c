@@ -30,6 +30,21 @@
 /* USER CODE BEGIN 0 */
 #include "config_info.h"
 
+/* Sector1 记录应用前的合法性：IP 非 0、掩码连续；非法则在下方回退出厂常量。 */
+static bool net_cfg_usable(const NetConfig_t *n)
+{
+    if ((n->ip[0] | n->ip[1] | n->ip[2] | n->ip[3]) == 0U)
+        return false;
+
+    uint32_t m = ((uint32_t)n->mask[0] << 24) | ((uint32_t)n->mask[1] << 16) |
+                 ((uint32_t)n->mask[2] << 8) | (uint32_t)n->mask[3];
+    uint32_t inv = ~m;
+    if ((inv & (inv + 1U)) != 0U)
+        return false;
+
+    return true;
+}
+
 /* USER CODE END 0 */
 /* Private function prototypes -----------------------------------------------*/
 static void ethernet_link_status_updated(struct netif *netif);
@@ -75,12 +90,12 @@ void MX_LWIP_Init(void)
     GATEWAY_ADDRESS[3] = 1;
 
     /* USER CODE BEGIN IP_ADDRESSES */
-    /* 板级网络配置（Sector1）优先：有效记录（magic + CRC 校验通过）用 net_cfg 配置 netif，
-     * 空/无效回退上方出厂默认常量（与主固件/Bootloader 出厂默认统一）。
+    /* 板级网络配置（Sector1）优先：magic + CRC 校验通过且内容合法
+     *（IP 非 0、掩码连续）才用 net_cfg 配置 netif，否则回退上方出厂默认常量。
      * 时序：MX_LWIP_Init 早于 main 中 config 判空/初始化代码，故在此自行直读 Sector1；
      * Is_Config_Integrity 仅用 HAL CRC，无 RTOS 依赖，可于 main 早期调用。 */
     const SysInfo_t *p_cfg = (const SysInfo_t *)ADDR_CONFIG_SECTOR;
-    if (Is_Config_Integrity(p_cfg)) {
+    if (Is_Config_Integrity(p_cfg) && net_cfg_usable(&p_cfg->net_cfg)) {
         IP_ADDRESS[0]      = p_cfg->net_cfg.ip[0];
         IP_ADDRESS[1]      = p_cfg->net_cfg.ip[1];
         IP_ADDRESS[2]      = p_cfg->net_cfg.ip[2];
